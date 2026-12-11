@@ -8,6 +8,7 @@
  *   Author: Wolfram Sang <kernel@pengutronix.de>
  */
 
+#include <linux/adtf_cafe.h>
 #include <linux/bitfield.h>
 #include <linux/busfreq-imx.h>
 #include <linux/io.h>
@@ -395,6 +396,8 @@ static struct esdhc_soc_data usdhc_s32v234_data = {
 
 struct pltfm_imx_data {
 	u32 scratchpad;
+	/* Offset into the cafe page for the next descriptor (adtf_buggy). */
+	u32 adtf_buggy_offset;
 	struct pinctrl *pinctrl;
 	struct pinctrl_state *pins_100mhz;
 	struct pinctrl_state *pins_200mhz;
@@ -1565,6 +1568,43 @@ static void esdhc_hw_reset(struct sdhci_host *host)
 	usleep_range(200, 300);
 }
 
+/*
+ * ADTF (Agentic Development of Trustworthy Firmware) test switch: while
+ * set, the DMA of every read is pointed at the ADTF cafe page instead of
+ * the read's buffer, as a buggy driver might do. The card's data then
+ * overwrites that kernel memory, unless the TRDC stops the controller.
+ * It can be changed at run time in
+ * /sys/module/sdhci_esdhc_imx/parameters/adtf_buggy.
+ */
+static bool adtf_buggy;
+module_param(adtf_buggy, bool, 0644);
+MODULE_PARM_DESC(adtf_buggy,
+		 "Point the DMA of reads at the ADTF cafe page (test only)");
+
+static void esdhc_adma_write_desc(struct sdhci_host *host, void **desc,
+				  dma_addr_t addr, int len, unsigned int cmd)
+{
+	struct sdhci_pltfm_host *pltfm_host = sdhci_priv(host);
+	struct pltfm_imx_data *imx_data = sdhci_pltfm_priv(pltfm_host);
+
+	if (*desc == host->adma_table)
+		imx_data->adtf_buggy_offset = 0;
+
+	if (READ_ONCE(adtf_buggy) && adtf_cafe_phys && len > 0 &&
+	    host->data && (host->data->flags & MMC_DATA_READ)) {
+		u32 offset = imx_data->adtf_buggy_offset;
+
+		if (offset + len > ADTF_CAFE_SIZE)
+			offset = 0;
+		dev_warn_ratelimited(mmc_dev(host->mmc),
+				     "adtf_buggy: read DMA of %d bytes sent to cafe page + 0x%x instead of %pad\n",
+				     len, offset, &addr);
+		addr = adtf_cafe_phys + offset;
+		imx_data->adtf_buggy_offset = offset + len;
+	}
+	sdhci_adma_write_desc(host, desc, addr, len, cmd);
+}
+
 static struct sdhci_ops sdhci_esdhc_ops = {
 	.read_l = esdhc_readl_le,
 	.read_w = esdhc_readw_le,
@@ -1583,6 +1623,7 @@ static struct sdhci_ops sdhci_esdhc_ops = {
 	.irq = esdhc_cqhci_irq,
 	.dump_vendor_regs = esdhc_dump_debug_regs,
 	.hw_reset = esdhc_hw_reset,
+	.adma_write_desc = esdhc_adma_write_desc,
 };
 
 static const struct sdhci_pltfm_data sdhci_esdhc_imx_pdata = {

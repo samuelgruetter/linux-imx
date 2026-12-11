@@ -7,9 +7,13 @@
  * Resource Domain Controller).
  *
  * The kernel log has its physical address, and /proc/adtf_cafe gives read
- * access to its contents.
+ * access to its contents. Reads clean and invalidate the CPU caches over
+ * the range read first, so that they show what is in DRAM, including what
+ * a device may have written there by DMA.
  */
 
+#include <linux/adtf_cafe.h>
+#include <linux/export.h>
 #include <linux/fs.h>
 #include <linux/gfp.h>
 #include <linux/init.h>
@@ -18,16 +22,35 @@
 #include <linux/proc_fs.h>
 #include <linux/sizes.h>
 
-#define ADTF_CAFE_SIZE		SZ_2M
+#ifdef CONFIG_ARM64
+#include <asm/cacheflush.h>
+#endif
+
 #define ADTF_CAFE_MARKER	0xCAFE
 /* Number of 16-bit words at the start of the page set to the marker. */
 #define ADTF_CAFE_MARKERS	8
 
 static u16 *adtf_cafe;
+phys_addr_t adtf_cafe_phys;
+EXPORT_SYMBOL_GPL(adtf_cafe_phys);
+
+/* Writes back and drops the CPU's cached copies of part of the page. */
+static void adtf_cafe_clean_inval(loff_t pos, size_t count)
+{
+#ifdef CONFIG_ARM64
+	unsigned long start = (unsigned long)adtf_cafe + pos;
+
+	dcache_clean_inval_poc(start, start + count);
+#endif
+}
 
 static ssize_t adtf_cafe_read(struct file *file, char __user *buf,
 			      size_t count, loff_t *ppos)
 {
+	if (*ppos >= 0 && *ppos < ADTF_CAFE_SIZE)
+		adtf_cafe_clean_inval(*ppos,
+				      min_t(size_t, count,
+					    ADTF_CAFE_SIZE - *ppos));
 	return simple_read_from_buffer(buf, count, ppos, adtf_cafe,
 				       ADTF_CAFE_SIZE);
 }
@@ -54,6 +77,8 @@ static int __init adtf_cafe_init(void)
 
 	for (i = 0; i < ADTF_CAFE_MARKERS; i++)
 		adtf_cafe[i] = ADTF_CAFE_MARKER;
+	adtf_cafe_clean_inval(0, ADTF_CAFE_SIZE);
+	adtf_cafe_phys = phys;
 
 	if (!proc_create("adtf_cafe", 0444, NULL, &adtf_cafe_proc_ops))
 		pr_err("adtf_cafe: cannot create /proc/adtf_cafe\n");

@@ -62,12 +62,35 @@
 		#size-cells = <2>;
 		ranges;
 
+		/*
+		 * ADTF (Agentic Development of Trustworthy Firmware) splits the
+		 * DRAM with the TRDC (imx-atf, plat/imx/imx93/trdc_config.h):
+		 * 0x96000000-0x97ffffff is for TF-A only, and the DMA masters
+		 * can only access 0xc0000000-0xffffffff. So the default CMA
+		 * area, the Ethos-U area and the restricted DMA pool of the DMA
+		 * masters are all there.
+		 */
 		linux,cma {
 			compatible = "shared-dma-pool";
 			reusable;
-			alloc-ranges = <0 0x80000000 0 0x40000000>;
+			alloc-ranges = <0 0xd0000000 0 0x10000000>;
 			size = <0 0x10000000>;
 			linux,cma-default;
+		};
+
+		adtf_atf_reserved: adtf-atf@96000000 {
+			reg = <0 0x96000000 0 0x2000000>;
+			no-map;
+		};
+
+		/*
+		 * All DMA memory of the devices that refer to it: coherent
+		 * allocations come from here, and streaming mappings are
+		 * bounced through it (CONFIG_DMA_RESTRICTED_POOL).
+		 */
+		adtf_dma_pool: adtf-dma-pool@e0000000 {
+			compatible = "restricted-dma-pool";
+			reg = <0 0xe0000000 0 0x20000000>;
 		};
 
 		ethosu_mem: ethosu_region@C0000000 {
@@ -303,7 +326,16 @@
 	status = "okay";
 };
 
+&edma1 {
+	memory-region = <&adtf_dma_pool>;
+};
+
+&edma2 {
+	memory-region = <&adtf_dma_pool>;
+};
+
 &eqos {
+	memory-region = <&adtf_dma_pool>;
 	pinctrl-names = "default", "sleep";
 	pinctrl-0 = <&pinctrl_eqos>;
 	pinctrl-1 = <&pinctrl_eqos_sleep>;
@@ -327,6 +359,7 @@
 };
 
 &fec {
+	memory-region = <&adtf_dma_pool>;
 	pinctrl-names = "default", "sleep";
 	pinctrl-0 = <&pinctrl_fec>;
 	pinctrl-1 = <&pinctrl_fec_sleep>;
@@ -687,6 +720,7 @@
 };
 
 &usbotg1 {
+	memory-region = <&adtf_dma_pool>;
 	dr_mode = "otg";
 	hnp-disable;
 	srp-disable;
@@ -705,6 +739,7 @@
 };
 
 &usbotg2 {
+	memory-region = <&adtf_dma_pool>;
 	dr_mode = "host";
 	disable-over-current;
 	samsung,picophy-pre-emp-curr-control = <3>;
@@ -714,6 +749,7 @@
 };
 
 &usdhc1 {
+	memory-region = <&adtf_dma_pool>;
 	pinctrl-names = "default", "state_100mhz", "state_200mhz";
 	pinctrl-0 = <&pinctrl_usdhc1>;
 	pinctrl-1 = <&pinctrl_usdhc1_100mhz>;
@@ -725,6 +761,7 @@
 };
 
 &usdhc2 {
+	memory-region = <&adtf_dma_pool>;
 	pinctrl-names = "default", "state_100mhz", "state_200mhz", "sleep";
 	pinctrl-0 = <&pinctrl_usdhc2>, <&pinctrl_usdhc2_gpio>;
 	pinctrl-1 = <&pinctrl_usdhc2_100mhz>, <&pinctrl_usdhc2_gpio>;
@@ -740,6 +777,7 @@
 };
 
 &usdhc3 {
+	memory-region = <&adtf_dma_pool>;
 	pinctrl-names = "default", "state_100mhz", "state_200mhz", "sleep";
 	pinctrl-0 = <&pinctrl_usdhc3>, <&pinctrl_usdhc3_wlan>;
 	pinctrl-1 = <&pinctrl_usdhc3_100mhz>, <&pinctrl_usdhc3_wlan>;
